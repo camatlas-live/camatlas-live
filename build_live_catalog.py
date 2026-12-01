@@ -104,6 +104,26 @@ BLOCK_WORDS = [r"news", r"music", r"radio", r"lofi", r"lo-fi", r"gaming", r"mine
                r"north pole", r"nice list", r"countdown", r"re-live", r"\btv live\b"]
 # Channels to skip (news/TV stations rather than webcam owners).
 BLOCK_CHANNELS = [r"news", r"\btv\b", r"crux", r"times", r"post", r"cnn", r"bbc", r"sky "]
+
+# Broad live categories: pulled in addition to the place webcams. These bypass
+# the webcam-word and place filters and are grouped by topic instead of country.
+BROAD_TOPICS = [
+    ("News", "news live"),
+    ("Sports", "sports live"),
+    ("Music", "music live"),
+    ("Gaming", "gaming live stream"),
+    ("Nature", "nature live stream"),
+    ("Space", "nasa live"),
+    ("Travel", "travel live stream"),
+    ("Talk & Radio", "talk radio live"),
+    ("Events", "live event"),
+    ("Religion", "church service live"),
+    ("Education", "education live"),
+    ("Animals", "animal live cam"),
+]
+# Always blocked, even for broad categories, so nothing adult reaches the app.
+ADULT_WORDS = [r"sexy", r"bikini", r"\bnude", r"\bnsfw\b", r"18\+", r"onlyfans",
+               r"\bporn", r"\bxxx\b", r"camgirl", r"\bescort", r"hookup", r"adult only"]
 # Names that mean "this is a different place with the same name".
 NOT_HERE = {
     "Venice": ["venice beach", "boardwalk", "los angeles", "california"],
@@ -210,16 +230,25 @@ def build_queries(places):
         names = COUNTRY_ALIASES.get(p["country"], [norm(p["country"])])
         qs.append({"q": f'{p["country"]} live webcam', "city": "", "country": p["country"],
                    "cc": p["cc"], "lat": None, "lon": None, "match": names, "cmatch": []})
+    # Broad category queries (news, music, sports, ...). Grouped by topic.
+    for topic, q in BROAD_TOPICS:
+        qs.append({"q": q, "broad": True, "topic": topic, "city": "",
+                   "country": topic, "cc": "", "lat": None, "lon": None,
+                   "match": [], "cmatch": []})
     return qs
 
 
 def search(query, fetch):
-    # Note: YouTube's eventType=live filter often returns nothing, so we search
-    # normally and confirm which results are live right now in verify().
-    data = fetch("search", {
+    broad = query.get("broad", False)
+    params = {
         "part": "snippet", "type": "video",
         "maxResults": 50, "q": query["q"], "safeSearch": "moderate",
-    })
+    }
+    # Broad categories ask YouTube for streams that are live right now; webcam
+    # searches stay broad because eventType=live often returns nothing there.
+    if broad:
+        params["eventType"] = "live"
+    data = fetch("search", params)
     found = []
     items = data.get("items", [])
     skipped = []
@@ -230,6 +259,18 @@ def search(query, fetch):
         text = " ".join([title, norm(html.unescape(sn.get("description", ""))),
                          norm(sn.get("channelTitle", ""))])
         if not vid:
+            continue
+        # Adult content is never allowed, in any category.
+        if has_any(text, ADULT_WORDS):
+            skipped.append(("adult", title))
+            continue
+        if broad:
+            # Any live video in the category; topic grouping, no place match.
+            found.append({
+                "id": vid, "city": "", "country": query["country"], "cc": "",
+                "topic": query["topic"], "broad": True,
+                "lat": None, "lon": None, "firstSeen": now_iso(),
+            })
             continue
         if not has_any(title, CAM_WORDS):
             skipped.append(("not a cam", title))
@@ -280,11 +321,17 @@ def verify(streams, fetch):
                 continue
             t = norm(sn.get("title", ""))
             vtext = " ".join([t, norm(sn.get("description", ""))[:400], norm(sn.get("channelTitle", ""))])
-            if has_any(t, BLOCK_WORDS) or has_any(norm(sn.get("channelTitle", "")), BLOCK_CHANNELS):
+            if has_any(vtext, ADULT_WORDS):
                 continue
             entry = by_id[v["id"]]
-            if not place_ok(vtext, entry.get("city", ""), entry.get("country", "")):
-                continue
+            # Webcam streams keep the strict word/place filters; broad category
+            # streams (news, music, ...) are kept as long as they are live and
+            # embeddable, and are grouped by topic rather than place.
+            if not entry.get("broad"):
+                if has_any(t, BLOCK_WORDS) or has_any(norm(sn.get("channelTitle", "")), BLOCK_CHANNELS):
+                    continue
+                if not place_ok(vtext, entry.get("city", ""), entry.get("country", "")):
+                    continue
             s = dict(by_id[v["id"]])
             thumbs = sn.get("thumbnails", {})
             thumb = (thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {}).get("url", "")
