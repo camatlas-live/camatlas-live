@@ -358,17 +358,39 @@ def run(budget: int, fetch=fetch_json) -> dict:
     if CATALOG_FILE.exists():
         old = json.loads(CATALOG_FILE.read_text(encoding="utf-8"))
 
+    # Broad category queries (news, music, ...) run on EVERY run; place
+    # webcam queries rotate through the big list a budget-sized chunk at a time.
+    broad = [q for q in queries if q.get("broad")]
+    place_qs = [q for q in queries if not q.get("broad")]
+
     streams = {s["id"]: s for s in old.get("streams", [])}
-    cursor = int(old.get("cursor", 0)) % max(len(queries), 1)
+    cursor = int(old.get("cursor", 0)) % max(len(place_qs), 1)
     searched = 0
+
+    def take(s):
+        old_s = streams.get(s["id"])
+        if old_s is None or (not old_s.get("city") and s.get("city")):
+            streams[s["id"]] = s  # new, or now we know the city
+
+    # 1) Always refresh the category streams first.
     try:
-        while searched < min(budget, len(queries)):
-            q = queries[cursor]
+        for q in broad:
             for s in search(q, fetch):
-                old_s = streams.get(s["id"])
-                if old_s is None or (not old_s.get("city") and s.get("city")):
-                    streams[s["id"]] = s  # new, or now we know the city
-            cursor = (cursor + 1) % len(queries)
+                take(s)
+            searched += 1
+    except QuotaExceeded:
+        print("Quota reached during categories; saving what we have.", file=sys.stderr)
+
+    # 2) Then rotate through place queries with whatever budget is left.
+    place_budget = max(0, budget - len(broad))
+    try:
+        done = 0
+        while done < min(place_budget, len(place_qs)):
+            q = place_qs[cursor]
+            for s in search(q, fetch):
+                take(s)
+            cursor = (cursor + 1) % len(place_qs)
+            done += 1
             searched += 1
     except QuotaExceeded:
         print("Quota reached; saving what we have.", file=sys.stderr)
