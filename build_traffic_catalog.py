@@ -419,7 +419,9 @@ def openstreetmap(cfg) -> list:
         lon = el.get("lon", center.get("lon"))
         base = link.lower().split("?")[0]
         is_img = base.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif"))
-        is_vid = base.endswith((".m3u8", ".mp4", ".ts"))
+        is_vid = base.endswith((".m3u8", ".mp4", ".ts", ".webm", ".mov"))
+        if not (is_img or is_vid):
+            continue  # a web-page / portal link, not a playable camera -- skip
         country = tags.get("addr:country") or ""
         region = tags.get("addr:state") or tags.get("addr:city") or "OpenStreetMap"
         out.append({
@@ -431,9 +433,10 @@ def openstreetmap(cfg) -> list:
             "country": country or "Other (OpenStreetMap)",
             "cc": (tags.get("addr:country") or "").upper(),
             "lat": _f(lat), "lon": _f(lon),
-            # image only if it clearly is one; otherwise treat as a stream/page.
+            # Keep only real media: a direct image -> snapshot, a direct
+            # stream / clip -> video. Bare web-page links are skipped above.
             "image": link if is_img else "",
-            "video": link if (is_vid or not is_img) else "",
+            "video": link if is_vid else "",
             "route": "", "source": "OpenStreetMap",
         })
     return out
