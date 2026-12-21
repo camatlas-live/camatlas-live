@@ -24,6 +24,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
 CATALOG_FILE = HERE / "catalog" / "traffic_catalog.json"
@@ -32,6 +33,55 @@ _CTX = ssl.create_default_context()
 
 def now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _image_ok(url: str) -> bool:
+    """Quick check that an image URL actually returns an image right now."""
+    if not url:
+        return False
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "CamAtlas/1.0"})
+        with urllib.request.urlopen(req, timeout=6, context=_CTX) as r:
+            if r.status != 200:
+                return False
+            ctype = (r.headers.get("Content-Type") or "").lower()
+            if ctype.startswith("image/"):
+                return True
+            # Some servers omit/lie about the type; sniff the magic bytes.
+            head = r.read(512)
+            return (head.startswith(b"\xff\xd8")        # jpeg
+                    or head.startswith(b"\x89PNG")       # png
+                    or head.startswith(b"GIF8")          # gif
+                    or head[:4] == b"RIFF")              # webp
+    except Exception:
+        return False
+
+
+def verify(streams: list) -> list:
+    """Keep live-video cameras and image cameras whose snapshot loads right now;
+    drop dead/offline image feeds so users never see broken pictures."""
+    if os.environ.get("VERIFY") == "0":
+        return streams
+    imgs = [c for c in streams if not _http(c.get("video")) and c.get("image")]
+    ok = {}
+    with ThreadPoolExecutor(max_workers=32) as ex:
+        futs = {c["id"]: ex.submit(_image_ok, c["image"]) for c in imgs}
+        for cid, fut in futs.items():
+            try:
+                ok[cid] = fut.result()
+            except Exception:
+                ok[cid] = False
+    kept, dropped = [], 0
+    for c in streams:
+        if _http(c.get("video")):
+            kept.append(c)                       # live video — always keep
+        elif c.get("image") and ok.get(c["id"], True):
+            kept.append(c)                       # snapshot that loaded
+        else:
+            dropped += 1                         # dead/offline — drop
+    print(f"Verify: kept {len(kept)}, dropped {dropped} dead image cameras.",
+          file=sys.stderr)
+    return kept
 
 
 def fetch(url, headers=None):
@@ -580,7 +630,10 @@ def run() -> dict:
         print("Register (free) to add more:\n  " + "\n  ".join(todo), file=sys.stderr)
 
     streams = list(cams.values())
-    streams.sort(key=lambda c: (c.get("country", ""), c.get("region", ""),
+    streams = verify(streams)
+    # Live video first, then working snapshots; geography as the tiebreaker.
+    streams.sort(key=lambda c: (0 if _http(c.get("video")) else 1,
+                                c.get("country", ""), c.get("region", ""),
                                 c.get("city", ""), c.get("title", "")))
     catalog = {
         "updated": now_iso(),
