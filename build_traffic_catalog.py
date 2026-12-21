@@ -631,10 +631,24 @@ def run() -> dict:
 
     streams = list(cams.values())
     streams = verify(streams)
-    # Live video first, then working snapshots; geography as the tiebreaker.
-    streams.sort(key=lambda c: (0 if _http(c.get("video")) else 1,
-                                c.get("country", ""), c.get("region", ""),
-                                c.get("city", ""), c.get("title", "")))
+
+    # Order so the list opens on cameras that actually play smoothly:
+    #   0 = continuous live stream (HLS .m3u8/.ts)  -> plays non-stop
+    #   1 = short video clip (e.g. TfL JamCams .mp4) -> loops a few seconds
+    #   2 = auto-refreshing snapshot (no video)
+    # Geography breaks ties within each tier. Filtering by country keeps this
+    # relative order, so a single-country tab is unaffected.
+    def _vrank(c):
+        v = (c.get("video") or "").lower().split("?")[0]
+        if not _http(c.get("video")):
+            return 2
+        if v.endswith((".m3u8", ".ts")):
+            return 0
+        return 1
+
+    streams.sort(key=lambda c: (_vrank(c), c.get("country", ""),
+                                c.get("region", ""), c.get("city", ""),
+                                c.get("title", "")))
     catalog = {
         "updated": now_iso(),
         "count": len(streams),
